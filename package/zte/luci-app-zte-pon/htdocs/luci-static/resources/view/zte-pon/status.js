@@ -315,7 +315,8 @@ return view.extend({
 	refreshSeq: 0,
 	rootEl: null,
 
-	fetchAll: function() {
+	fetchAll: function(includeBindCtx) {
+		var wantBind = (includeBindCtx !== false);
 		return Promise.all([
 			api.execMgrJson('status-json').then(function(st) {
 				return { data: st || {}, error: null };
@@ -326,9 +327,9 @@ return view.extend({
 				};
 			}),
 			L.resolveDefault(callNetIfaces(), null),
-			api.fetchBindContext().catch(function() {
+			wantBind ? api.fetchBindContext().catch(function() {
 				return null;
-			})
+			}) : Promise.resolve(null)
 		]);
 	},
 
@@ -336,7 +337,7 @@ return view.extend({
 		var seq = ++this.refreshSeq;
 		api.ensureCss();
 		return Promise.all([
-			this.fetchAll(),
+			this.fetchAll(true),
 			uci.load('pon').catch(function() { return null; })
 		]).then(function(res) {
 			res.seq = seq;
@@ -396,19 +397,21 @@ return view.extend({
 		], 'cbi-modal', 'zpon-modal');
 	},
 
-	refreshView: function() {
+	refreshView: function(includeBindCtx) {
 		var self = this;
 		if (!this.rootEl || this.busy)
 			return Promise.resolve();
+		var wantBind = (includeBindCtx !== false);
 		var seq = ++this.refreshSeq;
-		return this.fetchAll().then(function(pair) {
+		return this.fetchAll(wantBind).then(function(pair) {
 			if (seq !== self.refreshSeq || !self.rootEl || self.busy)
 				return;
 			var stRes = pair[0] || { data: null, error: null };
 			self.loadError = stRes.error || null;
 			self.statusData = stRes.data || self.statusData || {};
 			self.wanIfaces = Array.isArray(pair[1]) ? pair[1] : (self.wanIfaces || []);
-			self.bindContext = pair[2] || self.bindContext || api.defaultBindContext();
+			if (wantBind)
+				self.bindContext = pair[2] || self.bindContext || api.defaultBindContext();
 			dom.content(self.rootEl, self.buildDashboard());
 		});
 	},
@@ -419,14 +422,15 @@ return view.extend({
 		var fac = st.factory || {};
 		var pond = st.pond || null;
 
-		var tone = api.stateTone(drv);
-		var headline = drv.present
-			? (drv.onu_state || _('Stopped'))
-			: _('Driver Unavailable');
+		var ponEnabled = uci.get('pon', 'main', 'enabled') === '1';
+		var txOn = api.flagOn(drv.tx_enabled);
+		var tone = (!ponEnabled && !txOn) ? 'muted' : api.stateTone(drv);
+		var headline = !drv.present
+			? _('Driver Unavailable')
+			: ((!ponEnabled && !txOn) ? _('PON Disabled') : (drv.onu_state || _('Stopped')));
 		var modeText = api.modeLabel(drv.mode || uci.get('pon', 'main', 'mode') || 'xgpon');
 		var srvReady = api.flagOn(drv.service_ready) || (pond && pond.backend_state === 'ready');
 		var rxLos = !drv.present || api.flagOn(drv.rx_los);
-		var txOn = api.flagOn(drv.tx_enabled);
 
 		var oltParts = pond
 			? [pond.olt_vendor_id, pond.olt_equipment_id, pond.olt_version].filter(function(x) { return !!x; })
@@ -454,8 +458,12 @@ return view.extend({
 						E('div', { 'class': 'zpon-hero-headline' }, headline),
 						E('div', { 'class': 'zpon-hero-meta' }, [
 							api.pill('info', modeText),
-							api.pill(srvReady ? 'ok' : 'warn', srvReady ? _('Datapath Ready') : _('Provisioning')),
-							api.pill(rxLos ? 'err' : 'ok', rxLos ? _('Optical LOS') : _('Signal Present')),
+							(!ponEnabled && !txOn)
+								? api.pill('muted', _('Master Switch OFF'))
+								: api.pill(srvReady ? 'ok' : 'warn', srvReady ? _('Datapath Ready') : _('Provisioning')),
+							(!ponEnabled && !txOn)
+								? ''
+								: api.pill(rxLos ? 'err' : 'ok', rxLos ? _('Optical LOS') : _('Signal Present')),
 							api.pill(txOn ? 'ok' : 'muted', txOn ? _('TX Laser ON') : _('TX Laser OFF')),
 							modelBadge ? api.pill('muted', modelBadge) : '',
 							(drv.sn || fac.sn) ? E('span', { 'class': 'zpon-mono' }, 'SN: ' + (drv.sn || fac.sn)) : ''
@@ -2956,7 +2964,7 @@ return view.extend({
 		poll.add(function() {
 			if (!self.autoPoll)
 				return Promise.resolve();
-			return self.refreshView();
+			return self.refreshView(false);
 		}, 5);
 
 		return this.rootEl;
